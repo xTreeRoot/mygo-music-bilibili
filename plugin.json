@@ -1,7 +1,7 @@
 {
   "id": "bilibili",
   "name": "Bilibili",
-  "version": "1.1.6",
+  "version": "1.1.7",
   "minAppVersion": "0.1.0",
   "main": "index.js",
   "playback": "stream",
@@ -88,6 +88,23 @@
       "id": "following",
       "title": "我的关注",
       "page": "following"
+    }
+  ],
+  "settings": [
+    {
+      "key": "signInMethod",
+      "label": "登录方式",
+      "type": "select",
+      "options": [
+        {
+          "value": "qr",
+          "label": "App 扫码"
+        },
+        {
+          "value": "web",
+          "label": "隔离网页 / 本人 Cookie"
+        }
+      ]
     }
   ]
 }

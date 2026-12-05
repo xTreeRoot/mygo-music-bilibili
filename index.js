@@ -46,6 +46,18 @@ const requestHeaders = () => ({
   "User-Agent": userAgent,
 });
 
+/** 只选插件已有媒体权限覆盖的 HTTPS 地址；平台返回的新 CDN 不扩权，使用同响应官方备用流。 */
+function mediaCandidates(stream) {
+  const candidates = [stream.base_url ?? stream.baseUrl, ...array(stream.backup_url ?? stream.backupUrl)];
+  return [...new Set(candidates.map(text).filter((value) => {
+    try {
+      const url = new URL(value);
+      return url.protocol === "https:" && !url.username && !url.password &&
+        (url.hostname.endsWith(".bilivideo.com") || url.hostname.endsWith(".bilivideo.cn"));
+    } catch { return false; }
+  }))];
+}
+
 function durationMilliseconds(value) {
   if (typeof value === "number") return Math.max(0, Math.round(value * 1000));
   const parts = text(value)
@@ -237,6 +249,7 @@ class BilibiliPlatformStrategy {
   folderMetadata = new Map();
   likedState = new Map();
   loginAttempt = null;
+  accountGeneration = 0;
   visitorRequest = null;
 
   headers() {
@@ -377,7 +390,13 @@ class BilibiliPlatformStrategy {
       signal.throwIfAborted();
       if (!account) {
         if (cookie) this.forgetSession(cookie);
-        ({ cookie, account } = await this.scanLogin(signal));
+        if (typeof host.setting === "function" && host.setting("signInMethod") === "web") {
+          const result = await loginWait(host.webSignIn({ url: `${passportOrigin}/login`, cookiesOf: siteOrigin,
+            until: ["SESSDATA", "bili_jct", "DedeUserID"], userAgent }), signal);
+          cookie = text(result.cookie);
+          account = await this.checkCookie(cookie, signal);
+          if (!account) throw signedOut();
+        } else ({ cookie, account } = await this.scanLogin(signal));
       }
       signal.throwIfAborted();
       this.rememberSession(cookie, true);
@@ -468,6 +487,7 @@ class BilibiliPlatformStrategy {
   }
 
   resetAccount() {
+    this.accountGeneration++;
     this.cookie = "";
     this.accountSnapshot = null;
     this.wbiKey = "";
@@ -679,6 +699,86 @@ class BilibiliPlatformStrategy {
     }));
   }
 
+  playlistName(value) {
+    if (typeof value !== "string" || !value.trim() || value.length > 20 || /[\x00-\x1f\x7f]/.test(value)) {
+      throw fail("invalid", "收藏夹名称须为 1 到 20 字符，不能包含控制字符");
+    }
+    return value.trim();
+  }
+
+  async folderWriteContext(id) {
+    const cookie = this.cookie, generation = this.accountGeneration;
+    const account = await this.requireAccount();
+    this.assertFolderSession(cookie, generation);
+    const csrf = cookie.match(/(?:^|;\s*)bili_jct=([^;]+)/)?.[1];
+    if (!csrf) throw signedOut();
+    let folder;
+    if (id !== undefined) {
+      if (!/^[1-9]\d*$/.test(String(id))) throw fail("invalid", "无效的收藏夹 ID");
+      folder = await this.request("/x/v3/fav/folder/info", { media_id: String(id) });
+      this.assertFolderSession(cookie, generation);
+      if (text(folder.id) !== String(id) || text(folder.upper?.mid) !== account.id) {
+        throw fail("unavailable", "只能修改自己的收藏夹");
+      }
+    }
+    return { cookie, csrf, account, folder, generation };
+  }
+
+  assertFolderSession(cookie, generation = this.accountGeneration) {
+    if (!cookie || this.cookie !== cookie || generation !== this.accountGeneration) throw fail("signIn", "账号状态已改变，请重试");
+  }
+
+  async folderMutation(path, data, context) {
+    this.assertFolderSession(context.cookie, context.generation);
+    // Mutations are never retried after an uncertain network response.
+    const result = await this.request(path, {}, { body: new URLSearchParams({ ...data, csrf: context.csrf, csrf_token: context.csrf }).toString() });
+    this.assertFolderSession(context.cookie, context.generation);
+    this.folderMetadata.clear();
+    return result;
+  }
+
+  async createPlaylist({ name }) {
+    name = this.playlistName(name);
+    const context = await this.folderWriteContext();
+    const made = await this.folderMutation("/x/v3/fav/folder/add", { title: name, intro: "", privacy: "1", cover: "" }, context);
+    if (!/^[1-9]\d*$/.test(text(made.id))) throw new Error("平台未确认收藏夹 ID，请刷新，不要重复创建");
+    const checked = await this.folderWriteContext(text(made.id));
+    if (text(checked.folder.title) !== name) throw new Error("新收藏夹名称未确认，请刷新，不要重复创建");
+    return { id: text(made.id), name, mine: true, fixed: false, trackCount: number(checked.folder.media_count) };
+  }
+
+  async renamePlaylist({ id, name }) {
+    name = this.playlistName(name);
+    const context = await this.folderWriteContext(id);
+    // Preserve description/cover/privacy when the only requested edit is name.
+    const attr = Number(context.folder.attr);
+    if (!Number.isSafeInteger(attr) || attr < 0) throw new Error("平台未返回收藏夹隐私状态，已拒绝修改");
+    await this.folderMutation("/x/v3/fav/folder/edit", { media_id: String(id), title: name,
+      intro: text(context.folder.intro), cover: text(context.folder.cover), privacy: attr & 2 ? "1" : "0" }, context);
+  }
+
+  async deletePlaylist({ id }) {
+    const context = await this.folderWriteContext(id);
+    await this.folderMutation("/x/v3/fav/folder/del", { media_ids: String(id) }, context);
+  }
+
+  async editPlaylistTracks({ id, trackIds }, remove) {
+    if (!Array.isArray(trackIds) || trackIds.length > 100) throw fail("invalid", "无效的收藏视频列表");
+    const context = await this.folderWriteContext(id);
+    const videos = [...new Set(trackIds.map(bvidOf))];
+    if (videos.some(id => !id)) throw fail("invalid", "无效的视频 ID");
+    for (const bvid of videos) {
+      const detail = await this.detail(bvid);
+      this.assertFolderSession(context.cookie, context.generation);
+      if (!/^[1-9]\d*$/.test(text(detail.aid))) throw fail("invalid", "平台未返回视频资源 ID");
+      await this.folderMutation("/x/v3/fav/resource/deal", { rid: text(detail.aid), type: "2",
+        add_media_ids: remove ? "" : String(id), del_media_ids: remove ? String(id) : "" }, context);
+    }
+  }
+
+  async addToPlaylist(input) { return this.editPlaylistTracks(input, false); }
+  async removeFromPlaylist(input) { return this.editPlaylistTracks(input, true); }
+
   async favoritesPage() {
     const playlists = await this.playlists();
     return {
@@ -715,7 +815,7 @@ class BilibiliPlatformStrategy {
       description: text(metadata.intro),
       owner: text(metadata.upper?.name),
       trackCount: number(metadata.media_count),
-      mine: true,
+      mine: !!this.accountSnapshot && text(metadata.upper?.mid) === this.accountSnapshot.id,
       more: data.has_more === true || data.has_more === 1,
       nextOffset: page * 20,
       tracks: await this.tracksFrom(data.medias),
@@ -872,12 +972,12 @@ class BilibiliPlatformStrategy {
     return { tracks: await this.tracksFrom(list), more: page * 25 < total };
   }
 
-  async playbackInfo(id) {
+  async playbackInfo(id, quality = "auto") {
     const bvid = bvidOf(id);
     const detail = await this.detail(bvid);
     // Use Zhuoqi's signed playback endpoint; current video pages may omit __playinfo__ entirely.
     const data = await this.request("/x/player/wbi/playurl", {
-      bvid, cid: text(detail.cid), qn: "80", fnval: "4048", fnver: "0", fourk: "1",
+      bvid, cid: text(detail.cid), qn: quality === "standard" ? "32" : quality === "high" ? "80" : "80", fnval: "4048", fnver: "0", fourk: "1",
       gaia_source: "view-card", from_client: "BROWSER", is_main_page: "false",
       need_fragment: "false", isGaiaAvoided: "true", voice_balance: "1", web_location: "1315873",
     }, { wbi: true });
@@ -886,11 +986,11 @@ class BilibiliPlatformStrategy {
 
   async stream({ id, quality = "high" }) {
     const { detail, dash } = await this.playbackInfo(id);
-    const available = array(dash.audio).filter(audio => text(audio.base_url ?? audio.baseUrl));
+    const available = array(dash.audio).filter(audio => mediaCandidates(audio).length);
     const lowest = [...available].sort((a, b) => number(a.bandwidth, Infinity) - number(b.bandwidth, Infinity))[0];
     const lossless = available.find(audio => /flac/i.test(text(audio.mime_type ?? audio.mimeType)));
     const audio = object((quality === "standard" ? lowest : quality === "lossless" ? lossless : null) ?? available[0]);
-    const url = text(audio.base_url ?? audio.baseUrl);
+    const [url, ...backups] = mediaCandidates(audio);
     if (!url) throw fail("noSource", host.t("The video does not have a playable audio track."));
     return {
       url,
@@ -898,23 +998,25 @@ class BilibiliPlatformStrategy {
       quality: String(audio.id ?? ""),
       headers: requestHeaders(),
       size: number(audio.size),
-      backupUrls: array(audio.backup_url ?? audio.backupUrl).map(text).filter(url => /^https?:\/\//.test(url)),
+      backupUrls: backups,
       _cid: text(detail.cid),
     };
   }
 
-  async video({ id }) {
-    const { dash } = await this.playbackInfo(id);
-    const streams = array(dash.video).filter((stream) => text(stream.base_url ?? stream.baseUrl));
+  async video({ id, quality = "auto" }) {
+    const { dash } = await this.playbackInfo(id, quality);
+    const streams = array(dash.video).filter((stream) => mediaCandidates(stream).length);
     // AVC is supported by every system media framework used by the app.
     const avc = streams.filter((stream) => number(stream.codecid) === 7 || text(stream.codecs).startsWith("avc1"));
     const video = (avc.length ? avc : streams).sort((a, b) => {
-      const score = (stream) => Math.abs(number(stream.height) - 720);
+      const target = quality === "standard" ? 480 : quality === "high" ? 1080 : 720;
+      const score = (stream) => Math.abs(number(stream.height) - target);
       return score(a) - score(b) || number(a.bandwidth) - number(b.bandwidth);
     })[0];
     if (!video) throw fail("unavailable", host.t("This track has no playable MV."));
-    return { url: text(video.base_url ?? video.baseUrl), type: "mp4", headers: requestHeaders(),
-      backupUrls: array(video.backup_url ?? video.backupUrl).map(text).filter(url => /^https?:\/\//.test(url)) };
+    const [url, ...backups] = mediaCandidates(video);
+    return { url, type: "mp4", quality: String(video.id ?? ""), width: number(video.width), height: number(video.height), headers: requestHeaders(),
+      backupUrls: backups };
   }
 
   async lyrics({ id }) {
@@ -1035,29 +1137,6 @@ class BilibiliPlatformStrategy {
     }
     return out;
   }
-
-  async changeFavoriteFolder({ id, trackIds }, add) {
-    if (!/^\d+$/.test(text(id))) throw fail("invalid", "Invalid favorite folder.");
-    const ids = [...new Set(array(trackIds).map(bvidOf))];
-    if (!ids.length || ids.includes("") || ids.length > 100) throw fail("invalid", "Invalid video IDs.");
-    const cookie = this.cookie;
-    const csrf = cookie.match(/(?:^|;\s*)bili_jct=([^;]+)/)?.[1];
-    if (!csrf) throw signedOut();
-    const owned = await this.playlists();
-    if (!owned.some(folder => folder.id === text(id))) throw fail("invalid", "Only your own favorite folders can be edited.");
-    for (const bvid of ids) {
-      const detail = await this.detail(bvid);
-      if (this.cookie !== cookie) throw signedOut();
-      if (!detail.aid) throw fail("invalid", "Bilibili did not return a video ID.");
-      await this.request("/x/v3/fav/resource/deal", {}, { body: new URLSearchParams({
-        rid: text(detail.aid), type: "2", [add ? "add_media_ids" : "del_media_ids"]: text(id), csrf,
-      }) });
-    }
-    this.folderMetadata.delete(text(id));
-  }
-
-  addToPlaylist(args) { return this.changeFavoriteFolder(args, true); }
-  removeFromPlaylist(args) { return this.changeFavoriteFolder(args, false); }
 
   async like({ id, on }) {
     const bvid = bvidOf(id);
@@ -1183,3 +1262,7 @@ export async function artist({ id, offset = 0 }) {
     tracks: section.tracks.slice(offset % 25), more: Boolean(section.morePage), empty: section.empty,
   };
 }
+
+export function createPlaylist(input) { return activePlatformStrategy().createPlaylist(input); }
+export function renamePlaylist(input) { return activePlatformStrategy().renamePlaylist(input); }
+export function deletePlaylist(input) { return activePlatformStrategy().deletePlaylist(input); }

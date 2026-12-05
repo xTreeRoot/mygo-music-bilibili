@@ -91,18 +91,38 @@ test('adding to a platform folder validates ownership and uses the archive favor
  await fixture(async plugin=>{
   await plugin.addToPlaylist({id:'42',trackIds:['BV123:9','BV123:10']});
   assert.equal(writes.length,1);
-  assert.deepEqual(Object.fromEntries(writes[0]),{rid:'7',type:'2',add_media_ids:'42',csrf:'csrf'});
-  await assert.rejects(plugin.addToPlaylist({id:'99',trackIds:['BV123']}),/own favorite/);
+  assert.deepEqual(Object.fromEntries(writes[0]),{rid:'7',type:'2',add_media_ids:'42',del_media_ids:'',csrf:'csrf',csrf_token:'csrf'});
+  await assert.rejects(plugin.addToPlaylist({id:'99',trackIds:['BV123']}),/自己的收藏夹/);
   assert.equal(writes.length,1);
   await plugin.removeFromPlaylist({id:'42',trackIds:['BV123:9']});
-  assert.deepEqual(Object.fromEntries(writes[1]),{rid:'7',type:'2',del_media_ids:'42',csrf:'csrf'});
+  assert.deepEqual(Object.fromEntries(writes[1]),{rid:'7',type:'2',add_media_ids:'',del_media_ids:'42',csrf:'csrf',csrf_token:'csrf'});
  },{storage:new Map([['session',{cookie:'SESSDATA=fixture; bili_jct=csrf',active:true}]]),fetch:async(address,options)=>{
   const path=new URL(address).pathname;
   if(path==='/x/web-interface/nav')return response({isLogin:true,mid:123,uname:'fixture'});
   if(path==='/x/v3/fav/folder/created/list-all')return response({list:[{id:42,title:'Music'}]});
-  if(path==='/x/v3/fav/folder/info')return response({id:42,title:'Music'});
+  if(path==='/x/v3/fav/folder/info')return response({id:42,title:'Music',upper:{mid:123}});
   if(path==='/x/web-interface/view')return response({aid:7,cid:2});
   if(path==='/x/v3/fav/resource/deal'){writes.push(new URLSearchParams(options.body));return response({});}
   assert.fail(path);
  }});
 });
+
+for (const mode of ['primary-denied', 'untrusted-only']) {
+ test(`media permission boundary: ${mode} never broadens declared hosts`,async()=>{
+  await fixture(async(plugin)=>{
+   if(mode==='untrusted-only') {
+    await assert.rejects(plugin.stream({id:'BV123'}));await assert.rejects(plugin.video({id:'BV123'}));return;
+   }
+   const audio=await plugin.stream({id:'BV123'});assert.equal(audio.url,'https://upos-sz-mirrorhwo1.bilivideo.com/audio.m4a');assert.deepEqual(audio.backupUrls,[]);assert.equal(audio.headers.Cookie,undefined);
+   const video=await plugin.video({id:'BV123'});assert.equal(video.url,'https://upos-sz-mirrorcos.bilivideo.com/video.m4s');assert.equal(video.headers.Cookie,undefined);
+  },{fetch:async(address)=>{
+   const path=new URL(address).pathname;
+   if(path==='/x/web-interface/view')return response({aid:1,cid:2});
+   if(path==='/x/web-interface/nav')return response({wbi_img:{img_url:`https://i.example/${'a'.repeat(32)}.png`,sub_url:`https://i.example/${'b'.repeat(32)}.png`}});
+   if(path==='/x/player/wbi/playurl')return response({dash:{audio:[{base_url:'https://xy.edge.mountaintoys.cn/a.m4a',mime_type:'audio/mp4',backup_url:[
+    'https://bilivideo.com.attacker.test/a','http://media.bilivideo.com/plain','https://user:pass@media.bilivideo.com/a',
+    ...(mode==='primary-denied'?['https://upos-sz-mirrorhwo1.bilivideo.com/audio.m4a']:[])]}],video:[{base_url:'https://xy.edge.mountaintoys.cn/v.m4s',height:1080,codecid:7,backup_url:mode==='primary-denied'?['https://upos-sz-mirrorcos.bilivideo.com/video.m4s']:[]}]}});
+   assert.fail(path);
+  }});
+ });
+}

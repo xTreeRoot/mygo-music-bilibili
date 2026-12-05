@@ -7,3 +7,5 @@ plugin-data/
 storage.json
 settings.json
 __pycache__/
+
+/dist/
