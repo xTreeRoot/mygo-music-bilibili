@@ -1,6 +1,6 @@
 # 哔哩哔哩插件 · 山海 / MyGo
 
-**1.1.6**，独立维护的纯 JavaScript 信息源，同一份 `plugin.zip` 用于桌面、iOS 和 Android。平台 API、WBI 签名、扫码登录、分页、媒体地址与字幕转换全部属于本仓库，App 仅保留通用插件宿主和播放器，不再内置哔哩哔哩。
+**1.1.8**，独立维护的纯 JavaScript 信息源，同一份 `plugin-universal.zip` 用于桌面、iOS、Android 和 NAS。平台 API、WBI 签名、扫码登录、分页、媒体地址与字幕转换全部属于本仓库，App 仅保留通用插件宿主和播放器，不再内置哔哩哔哩。
 
 源码从 [xTreeRoot/ShanhaiMusic](https://github.com/xTreeRoot/ShanhaiMusic) 的桌面插件迁出，沿用 AGPL-3.0，来源见 [NOTICE.md](NOTICE.md)。无需 Node 后台、独立 API 服务、ffmpeg 或 Google 服务。
 
@@ -12,7 +12,7 @@
 xTreeRoot/mygo-music-bilibili
 ```
 
-也可以从 [Release](https://github.com/xTreeRoot/mygo-music-bilibili/releases/latest) 下载 `plugin.zip` 导入。三端使用同一个包。最低基础宿主版本为 MyGo 0.1.0，移动端需要支持 JavaScript 插件的山海；视频、歌词时间线、取消登录及账号迁移使用宿主的可选通用能力。
+也可以从 [Release](https://github.com/xTreeRoot/mygo-music-bilibili/releases/latest) 下载 `plugin-universal.zip` 导入。四端使用同一个包。最低基础宿主版本为 MyGo 0.1.0，移动端需要支持 JavaScript 插件的山海；视频、歌词时间线、取消登录及账号迁移使用宿主的可选通用能力。
 
 插件 ID 继续使用 **`bilibili`**，不改写旧队列、收藏、下载及资料库引用。桌面沿用 `plugin-data/bilibili/storage.json`。新版移动宿主通过通用迁移保留旧的本地存储，插件负责旧字段转换；已有插件会话优先，不覆盖，旧数据不删除。旧宿主未提供迁移时需要重新扫码，不能用本插件读取其他应用或设备的账号。
 
@@ -37,7 +37,7 @@ API 登录 Cookie 不会附加给音视频 CDN 或封面请求。
 
 ## 验证
 
-- 25 项 Node 离线回归全部通过，覆盖公开浏览、搜索与分页、WBI 参数、收藏、历史、字幕秒转毫秒、账号迁移、退出与保留、旧存储兼容、取消请求头 / 响应体、账号身份校验和音质选择。
+- 47 项 Node 离线回归全部通过，覆盖公开浏览、搜索与分页、WBI 参数、收藏写入间隔、HTTP 412 / 429 暂停、并发防重、历史、字幕秒转毫秒、账号迁移、退出与保留、旧存储兼容、取消请求头 / 响应体、账号身份校验和音质选择。
 - 使用山海桌面实际 Go 插件宿主运行独立插件，覆盖扫码 Cookie、取消、重新登录、收藏封面、音频与视频。
 - 在山海实际 QuickJS 与 iOS / Android 宿主脚本中运行同一入口，覆盖搜索分页、横竖屏尺寸、中文时间字幕、音视频、扫码流程和会话复用。接口使用合成响应，运行时检查不等同于真机验收。
 - 匿名在线检查通过：首页、搜索及下一页、音频实际字节、视频资源、评论、官方二维码准备后取消。没有授权真实账号，也没有读取用户数据。真实账号扫码、账号写操作、VIP 和三端真机播放仍需单独验收。
@@ -77,6 +77,10 @@ AGPL-3.0，保留原作者版权。本项目与哔哩哔哩无隶属关系。
 修复分 P 曲目的喜欢状态返回键，支持三端通过 `addToPlaylist` 将视频加入本人收藏夹（同一视频的分 P 共用收藏状态）。写入前核对收藏夹归属，服务端拒绝时保留错误。接口合同参考 sigcli/sigcli 的 bilibili_favorite.py：`/x/v3/fav/resource/deal` 的 `rid/type/add_media_ids/csrf` 表单。真实账号写入未在自动测试中执行。
 
 B 站通过 `playlistKind: "folder"` 声明“我的收藏 / 收藏夹”语义。添加与移除分别调用本人收藏夹的 `add_media_ids` / `del_media_ids` 合同，三端入口使用收藏夹名称。
+
+### 1.1.8
+
+收藏写入同一时间只执行一个请求，前一次结束后至少间隔 7 秒；过密请求直接返回剩余等待时间，不留后台队列。收到 HTTP 412 / 429 时，至少暂停后续写入 5 分钟，并遵守更长的 `Retry-After`。这是客户端保护间隔，不保证平台限制届时解除。批量中断会报告已完成数量；请读回收藏夹核对曲目 ID，只补未完成内容。响应不确定时不自动重放，读取和登录会话仍保留。
 
 ## 四端通用包
 

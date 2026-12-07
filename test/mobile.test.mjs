@@ -86,12 +86,14 @@ test('like status keeps requested multipart IDs while sharing the BV cache', asy
  }});
 });
 
-test('adding to a platform folder validates ownership and uses the archive favorite contract',async()=>{
+test('adding to a platform folder validates ownership and uses the archive favorite contract',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:1000});
  const writes=[];
  await fixture(async plugin=>{
   await plugin.addToPlaylist({id:'42',trackIds:['BV123:9','BV123:10']});
   assert.equal(writes.length,1);
   assert.deepEqual(Object.fromEntries(writes[0]),{rid:'7',type:'2',add_media_ids:'42',del_media_ids:'',csrf:'csrf',csrf_token:'csrf'});
+  t.mock.timers.tick(7000);
   await assert.rejects(plugin.addToPlaylist({id:'99',trackIds:['BV123']}),/自己的收藏夹/);
   assert.equal(writes.length,1);
   await plugin.removeFromPlaylist({id:'42',trackIds:['BV123:9']});

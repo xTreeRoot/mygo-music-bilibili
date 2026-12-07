@@ -8,7 +8,8 @@ async function load(handler){
  globalThis.fetch=handler;
  return import(`../index.js?writes=${++serial}`);
 }
-test('dedicated folder mutations preserve privacy and target only one requested folder',async()=>{
+test('dedicated folder mutations preserve privacy and target only one requested folder',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:1000});
  const calls=[];
  const plugin=await load(async(address,init)=>{
   const url=new URL(address);calls.push({path:url.pathname,form:new URLSearchParams(init.body||'')});
@@ -19,9 +20,13 @@ test('dedicated folder mutations preserve privacy and target only one requested 
   return response({});
  });
  assert.equal((await plugin.createPlaylist({name:'Test'})).id,'8');
+ t.mock.timers.tick(7000);
  await plugin.renamePlaylist({id:'8',name:'Renamed'});
+ t.mock.timers.tick(7000);
  await plugin.addToPlaylist({id:'8',trackIds:['BVtest','BVtest']});
+ t.mock.timers.tick(7000);
  await plugin.removeFromPlaylist({id:'8',trackIds:['BVtest']});
+ t.mock.timers.tick(7000);
  await plugin.deletePlaylist({id:'8'});
  const mutations=calls.filter(x=>x.form.size);
  assert.deepEqual(mutations.map(x=>x.path),['/x/v3/fav/folder/add','/x/v3/fav/folder/edit','/x/v3/fav/resource/deal','/x/v3/fav/resource/deal','/x/v3/fav/folder/del']);

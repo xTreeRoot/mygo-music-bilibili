@@ -1,6 +1,8 @@
 const apiOrigin = "https://api.bilibili.com";
 const siteOrigin = "https://www.bilibili.com";
 const passportOrigin = "https://passport.bilibili.com";
+const folderWriteInterval = 7000;
+const folderWriteRestrictionPause = 5 * 60 * 1000;
 const loginCookieNames = ["SESSDATA", "DedeUserID", "DedeUserID__ckMd5", "bili_jct", "sid"];
 const userAgent =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/134.0.0.0 Safari/537.36";
@@ -251,13 +253,18 @@ class BilibiliPlatformStrategy {
   loginAttempt = null;
   accountGeneration = 0;
   visitorRequest = null;
+  folderWriteBusy = false;
+  folderWriteNextAt = 0;
+  folderWriteBlockedStatus = 0;
 
   headers() {
     return { ...requestHeaders(), ...(this.cookie ? { Cookie: this.cookie } : {}) };
   }
 
   async response(response, label, allowSignedOut = false, cookie = this.cookie) {
-    if (!response.ok) throw new Error(`Bilibili ${label} returned HTTP ${response.status}.`);
+    if (!response.ok) throw Object.assign(new Error(`Bilibili ${label} returned HTTP ${response.status}.`), {
+      status: response.status, retryAfter: response.headers?.get?.("Retry-After"),
+    });
     const result = await response.json();
     if (allowSignedOut && result.code === -101) return object(result.data);
     if (result.code === -101) {
@@ -728,16 +735,48 @@ class BilibiliPlatformStrategy {
     if (!cookie || this.cookie !== cookie || generation !== this.accountGeneration) throw fail("signIn", "账号状态已改变，请重试");
   }
 
+  checkFolderWrite() {
+    if (this.folderWriteBusy) throw fail("network", "已有收藏操作正在处理，请等待完成并刷新核对后再继续");
+    const remaining = Math.ceil((this.folderWriteNextAt - Date.now()) / 1000);
+    if (remaining > 0) {
+      const reason = this.folderWriteBlockedStatus
+        ? `哔哩哔哩暂时限制收藏写入（HTTP ${this.folderWriteBlockedStatus}）`
+        : "收藏操作间隔过短";
+      throw fail("network", `${reason}，请至少 ${remaining} 秒后再试；先刷新核对已完成内容，平台限制可能持续更久`);
+    }
+  }
+
   async folderMutation(path, data, context) {
     this.assertFolderSession(context.cookie, context.generation);
-    // Mutations are never retried after an uncertain network response.
-    const result = await this.request(path, {}, { body: new URLSearchParams({ ...data, csrf: context.csrf, csrf_token: context.csrf }).toString() });
-    this.assertFolderSession(context.cookie, context.generation);
-    this.folderMetadata.clear();
-    return result;
+    this.checkFolderWrite();
+    this.folderWriteBusy = true;
+    this.folderWriteBlockedStatus = 0;
+    try {
+      // Never retry or leave delayed writes running beyond the host call timeout.
+      const result = await this.request(path, {}, { body: new URLSearchParams({ ...data, csrf: context.csrf, csrf_token: context.csrf }).toString() });
+      this.assertFolderSession(context.cookie, context.generation);
+      return result;
+    } catch (error) {
+      this.assertFolderSession(context.cookie, context.generation);
+      if (error.status === 412 || error.status === 429) {
+        const retry = text(error.retryAfter).trim();
+        const retryMs = /^\d+$/.test(retry) ? Number(retry) * 1000 : Date.parse(retry) - Date.now();
+        this.folderWriteBlockedStatus = error.status;
+        this.folderWriteNextAt = Date.now() + Math.max(folderWriteRestrictionPause, Number.isFinite(retryMs) ? retryMs : 0);
+        this.folderWriteBusy = false;
+        this.checkFolderWrite();
+      }
+      throw error;
+    } finally {
+      this.folderWriteBusy = false;
+      // Seven seconds is conservative pacing, not a claim about a platform quota.
+      this.folderWriteNextAt = Math.max(this.folderWriteNextAt, Date.now() + folderWriteInterval);
+      this.folderMetadata.clear();
+    }
   }
 
   async createPlaylist({ name }) {
+    this.checkFolderWrite();
     name = this.playlistName(name);
     const context = await this.folderWriteContext();
     const made = await this.folderMutation("/x/v3/fav/folder/add", { title: name, intro: "", privacy: "1", cover: "" }, context);
@@ -748,6 +787,7 @@ class BilibiliPlatformStrategy {
   }
 
   async renamePlaylist({ id, name }) {
+    this.checkFolderWrite();
     name = this.playlistName(name);
     const context = await this.folderWriteContext(id);
     // Preserve description/cover/privacy when the only requested edit is name.
@@ -758,21 +798,31 @@ class BilibiliPlatformStrategy {
   }
 
   async deletePlaylist({ id }) {
+    this.checkFolderWrite();
     const context = await this.folderWriteContext(id);
     await this.folderMutation("/x/v3/fav/folder/del", { media_ids: String(id) }, context);
   }
 
   async editPlaylistTracks({ id, trackIds }, remove) {
     if (!Array.isArray(trackIds) || trackIds.length > 100) throw fail("invalid", "无效的收藏视频列表");
+    this.checkFolderWrite();
     const context = await this.folderWriteContext(id);
     const videos = [...new Set(trackIds.map(bvidOf))];
     if (videos.some(id => !id)) throw fail("invalid", "无效的视频 ID");
-    for (const bvid of videos) {
-      const detail = await this.detail(bvid);
-      this.assertFolderSession(context.cookie, context.generation);
-      if (!/^[1-9]\d*$/.test(text(detail.aid))) throw fail("invalid", "平台未返回视频资源 ID");
-      await this.folderMutation("/x/v3/fav/resource/deal", { rid: text(detail.aid), type: "2",
-        add_media_ids: remove ? "" : String(id), del_media_ids: remove ? String(id) : "" }, context);
+    let completed = 0;
+    try {
+      for (const bvid of videos) {
+        this.checkFolderWrite();
+        const detail = await this.detail(bvid);
+        this.assertFolderSession(context.cookie, context.generation);
+        if (!/^[1-9]\d*$/.test(text(detail.aid))) throw fail("invalid", "平台未返回视频资源 ID");
+        await this.folderMutation("/x/v3/fav/resource/deal", { rid: text(detail.aid), type: "2",
+          add_media_ids: remove ? "" : String(id), del_media_ids: remove ? String(id) : "" }, context);
+        completed++;
+      }
+    } catch (error) {
+      if (completed > 0) error.message += `；本批已完成 ${completed}/${videos.length} 项，请刷新核对后仅补未完成项`;
+      throw error;
     }
   }
 
