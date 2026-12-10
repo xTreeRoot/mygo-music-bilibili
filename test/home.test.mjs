@@ -189,8 +189,10 @@ test('player author entry reuses UP profile and advances works without repeating
     assert.equal(first.artist.name, 'Fixture UP');
     assert.equal(first.artist.imageUrl, 'https://i.example/avatar.jpg');
     assert.equal(first.more, true);
+    assert.equal(first.nextOffset, 25);
     const next = await plugin.artist({ id: '7', offset: 25 });
     assert.equal(next.more, false);
+    assert.equal(next.nextOffset, 50);
     assert.notEqual(next.tracks[0].id, first.tracks[0].id);
     assert.deepEqual(pages, [1, 2]);
     await assert.rejects(plugin.artist({ id: '../x' }), { code: 'unavailable' });
@@ -212,5 +214,31 @@ test('UP profile stays available with an explicit refresh message when works are
     assert.equal(result.artist.name, 'Fixture UP');
     assert.deepEqual(result.tracks, []); assert.equal(result.more, false);
     assert.match(result.empty, /刷新/);
+  });
+});
+
+test('filtered UP works keep the raw page cursor and failed continuation retries the same page', async () => {
+  const pages = [];
+  let denied = true;
+  await withPlugin(input => {
+    const url = new URL(input);
+    if (url.pathname === '/x/web-interface/nav' || url.pathname === '/x/frontend/finger/spi') return discovery(input);
+    if (url.pathname === '/x/space/wbi/acc/info') return response({ mid: 7, name: 'Fixture UP' });
+    if (url.pathname === '/x/relation/stat') return response({ follower: 12 });
+    assert.equal(url.pathname, '/x/space/wbi/arc/search');
+    const page = Number(url.searchParams.get('pn')); pages.push(page);
+    assert.equal(url.searchParams.get('ps'), '25');
+    if (page === 2 && denied) { denied = false; return { ok: false, status: 412 }; }
+    return response({ list: { vlist: [{ bvid: '', title: 'invalid' }, video('filteredPage' + page)] }, page: { count: 60 } });
+  }, async plugin => {
+    const first = await plugin.artist({ id: '7' });
+    assert.equal(first.tracks.length, 1); assert.equal(first.nextOffset, 25);
+    await assert.rejects(plugin.artist({ id: '7', offset: first.nextOffset }));
+    const second = await plugin.artist({ id: '7', offset: first.nextOffset });
+    assert.equal(second.nextOffset, 50); assert.equal(second.more, true);
+    const last = await plugin.artist({ id: '7', offset: second.nextOffset });
+    assert.equal(last.more, false);
+    assert.deepEqual(pages, [1, 2, 2, 3]);
+    assert.equal(new Set([first, second, last].flatMap(page => page.tracks.map(track => track.id))).size, 3);
   });
 });

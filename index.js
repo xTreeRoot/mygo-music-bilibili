@@ -983,7 +983,10 @@ class BilibiliPlatformStrategy {
     // UP 资料与作品独立可用；平台临时限制作品请求时保留真实资料，并明确显示可刷新状态。
     let works;
     try { works = await this.userWorks(mid, page); }
-    catch { works = { tracks: [], more: false, empty: "作品暂时无法加载，请下拉刷新；若仍失败，请在哔哩哔哩官方网页确认访问正常" }; }
+    catch (error) {
+      if (page > 1) throw error;
+      works = { tracks: [], more: false, empty: "作品暂时无法加载，请下拉刷新；若仍失败，请在哔哩哔哩官方网页确认访问正常" };
+    }
     return {
       title: text(profile.name) || mid,
       subtitle: followers,
@@ -1309,7 +1312,7 @@ export async function artist({ id, offset = 0 }) {
   const section = profile.sections[0];
   return {
     artist: { id: mid, name: profile.title, imageUrl: profile.imageUrl, description: profile.description },
-    tracks: section.tracks.slice(offset % 25), more: Boolean(section.morePage), empty: section.empty,
+    tracks: section.tracks.slice(offset % 25), more: Boolean(section.morePage), nextOffset: page * 25, empty: section.empty,
   };
 }
 

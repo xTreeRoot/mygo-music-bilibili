@@ -3,6 +3,8 @@ import argparse,base64,ctypes,hashlib,json,pathlib,re,subprocess,tempfile,urllib
 parser=argparse.ArgumentParser(description='Run the release bundle in MB iOS/Android native QuickJS without touching apps or devices.')
 parser.add_argument('--mb',required=True,type=pathlib.Path,help='Read-only local MB repository containing ios and android refs')
 parser.add_argument('--ref',default='HEAD',help='Committed MB source revision; resolved once for both platforms')
+parser.add_argument('--android-mb',type=pathlib.Path,help='Read-only Android worktree')
+parser.add_argument('--android-ref',default='HEAD',help='Committed Android revision when --android-mb is supplied')
 options=parser.parse_args()
 plugin=pathlib.Path(__file__).resolve().parent.parent
 workspace=tempfile.TemporaryDirectory(prefix='bilibili-native-')
@@ -10,12 +12,14 @@ root=pathlib.Path(workspace.name)
 revision=subprocess.check_output(['git','rev-parse',options.ref],cwd=options.mb,text=True).strip()
 snapshots={platform:revision for platform in ['ios','android']}
 for platform,revision in snapshots.items():
- paths=subprocess.check_output(['git','ls-tree','-r','--name-only',revision,'ios/Sources/MBJavaScript'],cwd=options.mb,text=True).splitlines()
+ host_repo=options.android_mb if platform=='android' and options.android_mb else options.mb
+ if platform=='android' and options.android_mb:revision=subprocess.check_output(['git','rev-parse',options.android_ref],cwd=host_repo,text=True).strip()
+ paths=subprocess.check_output(['git','ls-tree','-r','--name-only',revision,'ios/Sources/MBJavaScript'],cwd=host_repo,text=True).splitlines()
  paths+=['ios/Sources/MBFoundation/Resources/PluginBootstrap.js']
  for name in paths:
   target=root/'runtime'/platform/name
   target.parent.mkdir(parents=True,exist_ok=True)
-  target.write_bytes(subprocess.check_output(['git','show',revision+':'+name],cwd=options.mb))
+  target.write_bytes(subprocess.check_output(['git','show',revision+':'+name],cwd=host_repo))
  directory=root/'runtime'/platform/'ios/Sources/MBJavaScript'
  command=['clang','-shared','-fPIC','-O2','-DCONFIG_VERSION="2026-06-04"','-I'+str(directory/'include'),str(directory/'MBJavaScript.c')]+[str(directory/'vendor'/name) for name in ['quickjs.c','dtoa.c','libregexp.c','libunicode.c','cutils.c']]+['-o',str(root/'runtime'/(platform+'.dylib'))]
  subprocess.run(command,check=True,capture_output=True)
@@ -71,6 +75,12 @@ class Runtime:
    data={'isLogin':bool(event.get('headers',{}).get('cookie') or event.get('headers',{}).get('Cookie')),'mid':123,'uname':'测试账号','wbi_img':{'img_url':'https://i.example/'+'a'*32+'.png','sub_url':'https://i.example/'+'b'*32+'.png'}}
   elif path=='/x/web-interface/wbi/search/type':
    page=int(query.get('page',['1'])[0]);data={'result':[{'bvid':'BV'+str(page),'title':'视频','duration':123,'owner':{'mid':7,'name':'作者'},'pic':'https://i0.hdslb.com/cover.jpg','dimension':{'width':1080,'height':1920}}],'numPages':2}
+  elif path=='/x/frontend/finger/spi':data={'b_3':'fixture-visitor','b_4':'fixture-visitor-four'}
+  elif path=='/x/space/wbi/acc/info':data={'mid':7,'name':'测试作者','face':'https://i0.hdslb.com/avatar.jpg'}
+  elif path=='/x/relation/stat':data={'follower':12}
+  elif path=='/x/space/wbi/arc/search':
+   page=int(query.get('pn',['1'])[0]);assert query['ps']==['25']
+   data={'list':{'vlist':[{'bvid':''},{'bvid':'BVauthor'+str(page),'title':'作者作品','duration':123}]},'page':{'count':60}}
   elif path=='/x/web-interface/view':data={'aid':123,'cid':8,'bvid':'BV1','title':'视频','dimension':{'width':1080,'height':1920}}
   elif path=='/x/player/wbi/playurl':data={'dash':{'audio':[{'base_url':'https://media.bilivideo.com/audio.m4a','mime_type':'audio/mp4','bandwidth':128000}],'video':[{'base_url':'https://media.bilivideo.com/video.m4s','codecid':7,'height':720}]}}
   elif path=='/x/player/wbi/v2':data={'subtitle':{'subtitles':[{'lan':'zh-CN','subtitle_url':'https://aisubtitle.hdslb.com/fixture.json'}]}}
@@ -118,9 +128,13 @@ for platform in ['ios','android']:
   audio=r.call('stream',{'id':'BV1','quality':'standard'});assert audio['type']=='m4a'
   assert 'Cookie' not in audio['headers']
   assert r.call('video',{'id':'BV1'})['type']=='mp4'
+  author=r.call('artist',{'id':'7','offset':0});assert author['more'] and author['nextOffset']==25 and len(author['tracks'])==1
+  following=r.call('artist',{'id':'7','offset':author['nextOffset']});assert following['more'] and following['nextOffset']==50
+  last=r.call('artist',{'id':'7','offset':following['nextOffset']});assert not last['more']
+  assert len({page['tracks'][0]['id'] for page in [author,following,last]})==3
   profile=r.call('signIn');assert profile['id']=='123' and any(p.get('qr') for p in r.prompts)
   r.call('signOut');assert r.call('account') is None
   saved=dict(r.storage['session']);assert saved['active'] is False and saved['cookie']
   count=len(r.prompts);assert r.call('signIn')['id']=='123' and len(r.prompts)==count
-  print('PASS',platform,'native QuickJS: paging/portrait geometry/UTF-8 captions/audio/video/QR/retained session')
+  print('PASS',platform,'native QuickJS: creator pages 1/2/3 after filtering/search paging/portrait geometry/captions/audio/video/QR/session')
  finally:r.close()
