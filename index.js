@@ -648,8 +648,6 @@ class BilibiliPlatformStrategy {
     if (page === "favorites") return this.favoritesPage();
     const collectedPage = page.match(/^subscriptions(?::([1-9]\d*))?$/);
     if (collectedPage) return this.subscriptionsPage(Number(collectedPage[1] ?? 1));
-    const subscriptionTracks = page.match(/^subscription-items:(\d+|season:\d+:\d+):([1-9]\d*)$/);
-    if (subscriptionTracks) return this.subscriptionTracksPage(subscriptionTracks[1], Number(subscriptionTracks[2]));
     if (page === "history" || /^history:\d+$/.test(page)) return this.historyPage(page);
     if (page === "following" || /^following:\d+$/.test(page)) return this.followingPage(page);
     const userPage = page.match(/^user:(\d+)(?::(\d+))?$/);
@@ -845,7 +843,6 @@ class BilibiliPlatformStrategy {
   /** The web collection list interleaves favorite folders and video seasons. */
   async subscriptionsPage(page) {
     if (!Number.isSafeInteger(page)) throw fail("unavailable", "This Bilibili page is unavailable.");
-    const firstPage = page === 1;
     const cookie = this.cookie, generation = this.accountGeneration;
     const account = await this.requireAccount();
     const playlists = [];
@@ -881,37 +878,12 @@ class BilibiliPlatformStrategy {
       page++;
       // A page containing only unavailable entries must not end browse pagination.
     } while (more && playlists.length === 0);
-    if (firstPage && !more && playlists.length === 1) {
-      return this.subscriptionTracksPage(playlists[0].id, 0);
-    }
     return {
       title: host.t("My Favorites and Subscriptions"),
       sections: [{
         playlists,
         ...(more ? { morePage: `subscriptions:${page}` } : {}),
         empty: host.t("No favorites or subscriptions available."),
-      }],
-    };
-  }
-
-  async subscriptionTracksPage(id, offset) {
-    if (!Number.isSafeInteger(offset)) throw fail("unavailable", "This Bilibili page is unavailable.");
-    const cookie = this.cookie, generation = this.accountGeneration;
-    let playlist;
-    do {
-      this.assertFolderSession(cookie, generation);
-      playlist = await this.playlist({ id, offset });
-      this.assertFolderSession(cookie, generation);
-      offset = playlist.nextOffset;
-      // The host ends pagination on an empty page, so skip pages of unavailable videos.
-    } while (playlist.more && playlist.tracks.length === 0);
-    return {
-      title: host.t("My Favorites and Subscriptions"),
-      sections: [{
-        title: playlist.name,
-        tracks: playlist.tracks,
-        ...(playlist.more ? { morePage: `subscription-items:${id}:${offset}` } : {}),
-        empty: host.t("No videos available."),
       }],
     };
   }

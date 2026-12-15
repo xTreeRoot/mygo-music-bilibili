@@ -18,6 +18,7 @@ func TestExternalBilibiliArtworkAndPlayback(t *testing.T) {
 	original := http.DefaultTransport
 	defer func() { http.DefaultTransport = original }()
 	metadataReads := 0
+	seasonReads := 0
 	http.DefaultTransport = bundledTransport(func(r *http.Request) (*http.Response, error) {
 		header := make(http.Header)
 		var data any
@@ -50,6 +51,7 @@ func TestExternalBilibiliArtworkAndPlayback(t *testing.T) {
 				"cover": "//archive.biliimg.com/season.jpg", "media_count": 21,
 			}}}
 		case "/x/polymer/web-space/seasons_archives_list":
+			seasonReads++
 			q := r.URL.Query()
 			if q.Get("mid") != "9" || q.Get("season_id") != "10" {
 				return nil, fmt.Errorf("wrong season query")
@@ -121,26 +123,26 @@ func TestExternalBilibiliArtworkAndPlayback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(browse.Sections) != 1 || len(browse.Sections[0].Tracks) != 1 {
+	if len(browse.Sections) != 1 || len(browse.Sections[0].Playlists) != 1 || len(browse.Sections[0].Tracks) != 0 || seasonReads != 0 {
 		t.Fatalf("subscriptions: %+v", browse.Sections)
 	}
-	section := browse.Sections[0]
-	if section.Title != "Subscribed Season" || section.Tracks[0].Source != "bilibili" || section.MorePage == "" {
-		t.Fatalf("subscription tracks: %+v", section)
+	card := browse.Sections[0].Playlists[0]
+	if card.ID != "season:9:10" || card.Name != "Subscribed Season" || card.TrackCount != 21 {
+		t.Fatalf("subscription folder: %+v", card)
 	}
-	continuation, err := src.Browse(section.MorePage)
+	first, err := src.Playlist(card.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(continuation.Sections) != 1 || len(continuation.Sections[0].Tracks) != 1 ||
-		continuation.Sections[0].MorePage != "" || continuation.Sections[0].Tracks[0].ID == section.Tracks[0].ID {
-		t.Fatalf("subscription continuation: %+v", continuation.Sections)
+	if first.ID != card.ID || len(first.Tracks) != 1 || first.Tracks[0].ID != "BV12BHV6gEdo" || !first.More {
+		t.Fatalf("opened subscription: %+v", first)
 	}
-	season, err := src.PlaylistPage("season:9:10", 20)
+	season, err := src.PlaylistPage(card.ID, first.NextOffset)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if season.ID != "season:9:10" || season.Mine || season.More || len(season.Tracks) != 1 || season.Tracks[0].Source != "bilibili" {
+	if season.ID != card.ID || season.Mine || season.More || len(season.Tracks) != 1 ||
+		season.Tracks[0].ID != "BV13BHV6gEdo" || season.Tracks[0].Source != "bilibili" {
 		t.Fatalf("subscription playlist: %+v", season)
 	}
 	cover, err := url.Parse(season.ImageURL)

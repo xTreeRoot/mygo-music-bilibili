@@ -108,7 +108,7 @@ test("subscriptions require an active account and discard a response after sign-
   }, new Map([["session", { active: true, cookie: "SESSDATA=fixture; DedeUserID=123" }]]));
 });
 
-test("opening a single subscription shows its tracks and continues past unavailable pages", async () => {
+test("subscriptions stay as folder cards when the account has one and after it adds another", async () => {
   let collectionReads = 0;
   let failSecondPage = true;
   const pages = [];
@@ -118,7 +118,9 @@ test("opening a single subscription shows its tracks and continues past unavaila
     if (url.pathname === "/x/web-interface/nav") return response({ isLogin: true, mid: 123 });
     if (url.pathname === "/x/v3/fav/folder/collected/list") {
       collectionReads++;
-      return response({ count: 1, list: [{ id: 42, type: 21, mid: 7, title: "Season" }], has_more: false });
+      const list = [{ id: 42, type: 21, mid: 7, title: "Season" }];
+      if (collectionReads > 1) list.push({ id: 65, type: 11, title: "New folder" });
+      return response({ count: list.length, list, has_more: false });
     }
     assert.equal(url.pathname, "/x/polymer/web-space/seasons_archives_list");
     assert.equal(url.searchParams.get("season_id"), "42");
@@ -131,14 +133,26 @@ test("opening a single subscription shows its tracks and continues past unavaila
     return response({ meta: { title: "Season" }, page: { total: 41 },
       archives: page === 2 ? [{}] : [video(`season${page}`)] });
   }, async plugin => {
-    const { sections: [first] } = await plugin.browse({ page: "subscriptions" });
+    const { sections: [outer] } = await plugin.browse({ page: "subscriptions" });
+    assert.deepEqual(outer.playlists?.map(folder => folder.id), ["season:7:42"]);
+    assert.equal(outer.tracks, undefined);
+    assert.deepEqual(pages, []);
+
+    const first = await plugin.playlist({ id: outer.playlists[0].id });
     assert.deepEqual(first.tracks.map(track => track.id), ["BVseason1"]);
-    await assert.rejects(plugin.browse({ page: first.morePage }), /Temporary failure/);
-    const { sections: [last] } = await plugin.browse({ page: first.morePage });
+    await assert.rejects(plugin.playlist({ id: first.id, offset: first.nextOffset }), /Temporary failure/);
+    const empty = await plugin.playlist({ id: first.id, offset: first.nextOffset });
+    assert.deepEqual(empty.tracks, []);
+    assert.equal(empty.more, true);
+    const last = await plugin.playlist({ id: first.id, offset: empty.nextOffset });
     assert.deepEqual(last.tracks.map(track => track.id), ["BVseason3"]);
-    assert.equal(last.morePage, undefined);
+    assert.equal(last.more, false);
+
+    const { sections: [updated] } = await plugin.browse({ page: "subscriptions" });
+    assert.deepEqual(updated.playlists.map(folder => folder.id), ["season:7:42", "65"]);
+    assert.equal(updated.tracks, undefined);
     assert.deepEqual(pages, [1, 2, 2, 3]);
-    assert.equal(collectionReads, 1);
+    assert.equal(collectionReads, 2);
   }, new Map([["session", session]]));
 });
 
