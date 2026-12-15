@@ -108,6 +108,40 @@ test("subscriptions require an active account and discard a response after sign-
   }, new Map([["session", { active: true, cookie: "SESSDATA=fixture; DedeUserID=123" }]]));
 });
 
+test("opening a single subscription shows its tracks and continues past unavailable pages", async () => {
+  let collectionReads = 0;
+  let failSecondPage = true;
+  const pages = [];
+  const session = { active: true, cookie: "SESSDATA=fixture; DedeUserID=123" };
+  await withPlugin(input => {
+    const url = new URL(input);
+    if (url.pathname === "/x/web-interface/nav") return response({ isLogin: true, mid: 123 });
+    if (url.pathname === "/x/v3/fav/folder/collected/list") {
+      collectionReads++;
+      return response({ count: 1, list: [{ id: 42, type: 21, mid: 7, title: "Season" }], has_more: false });
+    }
+    assert.equal(url.pathname, "/x/polymer/web-space/seasons_archives_list");
+    assert.equal(url.searchParams.get("season_id"), "42");
+    const page = Number(url.searchParams.get("page_num"));
+    pages.push(page);
+    if (page === 2 && failSecondPage) {
+      failSecondPage = false;
+      throw new Error("Temporary failure");
+    }
+    return response({ meta: { title: "Season" }, page: { total: 41 },
+      archives: page === 2 ? [{}] : [video(`season${page}`)] });
+  }, async plugin => {
+    const { sections: [first] } = await plugin.browse({ page: "subscriptions" });
+    assert.deepEqual(first.tracks.map(track => track.id), ["BVseason1"]);
+    await assert.rejects(plugin.browse({ page: first.morePage }), /Temporary failure/);
+    const { sections: [last] } = await plugin.browse({ page: first.morePage });
+    assert.deepEqual(last.tracks.map(track => track.id), ["BVseason3"]);
+    assert.equal(last.morePage, undefined);
+    assert.deepEqual(pages, [1, 2, 2, 3]);
+    assert.equal(collectionReads, 1);
+  }, new Map([["session", session]]));
+});
+
 test("playlist and search preserve the next API offset after filtering invalid entries", async () => {
   const folderPages = [];
   const searchPages = [];
