@@ -29,6 +29,85 @@ async function withPlugin(fetchMock, run, storage = new Map()) {
 const response = (data) => ({ ok: true, status: 200, json: async () => ({ code: 0, data }) });
 const video = (id) => ({ bvid: `BV${id}`, goto: "av", title: `Video ${id}`, pic: "//i.example/cover.jpg", owner: { mid: 7, name: "UP" }, duration: 123 });
 
+test("created folders stay separate from paged subscriptions and both subscription types open", async () => {
+  const session = { active: true, cookie: "SESSDATA=fixture; DedeUserID=123" };
+  const pages = [];
+  await withPlugin((input, options) => {
+    const url = new URL(input);
+    const query = Object.fromEntries(url.searchParams);
+    switch (url.pathname) {
+      case "/x/web-interface/nav":
+        return response({ isLogin: true, mid: 123, uname: "Listener" });
+      case "/x/v3/fav/folder/created/list-all":
+        return response({ list: [{ id: 10, title: "Owned" }] });
+      case "/x/v3/fav/folder/info":
+        return response({ id: 10, title: "Owned" });
+      case "/x/v3/fav/folder/collected/list":
+        assert.equal(options.headers.Cookie, session.cookie);
+        assert.deepEqual(query, { up_mid: "123", pn: query.pn, ps: "20", platform: "web" });
+        pages.push(query.pn);
+        if (query.pn === "1") return response({ has_more: true, list: [{ id: 42, type: 21, mid: 7,
+          title: "Season", upper: { name: "Creator" }, cover: "//archive.biliimg.com/season.jpg", media_count: 21 },
+        { id: 42, fid: 4, type: 11, title: "Saved Folder" }] });
+        if (query.pn === "2") return response({ has_more: true, list: [{ id: 50, type: 11, state: 1 }] });
+        return response({ has_more: false, list: [{ id: 65, type: 11, title: "Final folder" }] });
+      case "/x/v3/fav/resource/list":
+        assert.equal(query.media_id, "42");
+        return response({ info: { id: 42, title: "Saved Folder", upper: { mid: 7 } }, medias: [video("folder")] });
+      case "/x/polymer/web-space/seasons_archives_list":
+        assert.deepEqual(query, { mid: "7", season_id: "42", sort_reverse: "false", page_num: query.page_num,
+          page_size: "20", web_location: "333.1387" });
+        return response({ meta: { title: "Season" }, page: { total: 21 },
+          archives: [{}, video(query.page_num === "1" ? "seasonFirst" : "seasonLast")] });
+      default:
+        throw new Error(`Unexpected ${url.pathname}`);
+    }
+  }, async (plugin) => {
+    const owned = await plugin.browse({ page: "favorites" });
+    assert.deepEqual(owned.sections[0].playlists.map(item => item.id), ["10"]);
+    assert.equal(owned.sections[0].playlists[0].mine, true);
+    const { playlists, morePage } = (await plugin.browse({ page: "subscriptions" })).sections[0];
+    assert.deepEqual(playlists.map(item => item.id), ["season:7:42", "42"]);
+    assert.ok(playlists.every(item => item.saved && !item.mine));
+    assert.equal(playlists[0].imageUrl, "https://archive.biliimg.com/season.jpg");
+    assert.equal(playlists[0].trackCount, 21);
+    const last = (await plugin.browse({ page: morePage })).sections[0];
+    assert.deepEqual(pages, ["1", "2", "3"]);
+    assert.deepEqual(last.playlists.map(item => item.id), ["65"]);
+    assert.equal(last.morePage, undefined);
+    const folder = await plugin.playlist({ id: playlists[1].id });
+    assert.equal(folder.mine, false);
+    assert.equal(folder.tracks[0].id, "BVfolder");
+    const first = await plugin.playlist({ id: playlists[0].id });
+    assert.equal(first.tracks[0].id, "BVseasonFirst");
+    assert.equal(first.more, true);
+    assert.equal(first.nextOffset, 20);
+    const seasonEnd = await plugin.playlist({ id: first.id, offset: first.nextOffset });
+    assert.equal(seasonEnd.tracks[0].id, "BVseasonLast");
+    assert.equal(seasonEnd.more, false);
+  }, new Map([["session", session]]));
+});
+
+test("subscriptions require an active account and discard a response after sign-out", async () => {
+  let finish;
+  let requested;
+  const started = new Promise(resolve => { requested = resolve; });
+  await withPlugin((input) => {
+    if (new URL(input).pathname === "/x/web-interface/nav") return response({ isLogin: true, mid: 123 });
+    return new Promise(resolve => {
+      finish = resolve;
+      requested();
+    });
+  }, async plugin => {
+    const pending = plugin.browse({ page: "subscriptions" });
+    await started;
+    plugin.signOut();
+    finish(response({ list: [{ id: 10, type: 11, title: "Private" }] }));
+    await assert.rejects(pending, { code: "signIn" });
+    await assert.rejects(plugin.browse({ page: "subscriptions" }), { code: "signIn" });
+  }, new Map([["session", { active: true, cookie: "SESSDATA=fixture; DedeUserID=123" }]]));
+});
+
 test("playlist and search preserve the next API offset after filtering invalid entries", async () => {
   const folderPages = [];
   const searchPages = [];

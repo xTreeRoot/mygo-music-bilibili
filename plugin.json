@@ -1,7 +1,7 @@
 {
   "id": "bilibili",
   "name": "Bilibili",
-  "version": "1.1.9",
+  "version": "1.1.10",
   "minAppVersion": "0.1.0",
   "main": "index.js",
   "playback": "stream",
@@ -9,7 +9,8 @@
   "requestHeaders": [
     {
       "hosts": [
-        "*.hdslb.com"
+        "*.hdslb.com",
+        "archive.biliimg.com"
       ],
       "kinds": [
         "image"
@@ -26,6 +27,7 @@
       "passport.bilibili.com",
       "www.bilibili.com",
       "*.hdslb.com",
+      "archive.biliimg.com",
       "*.bilivideo.com",
       "*.bilivideo.cn"
     ]
@@ -38,8 +40,13 @@
       "builtin": "liked"
     },
     {
-      "title": "Favorites",
+      "title": "Favorite Folders I Created",
       "page": "favorites",
+      "icon": "playlist"
+    },
+    {
+      "title": "My Favorites and Subscriptions",
+      "page": "subscriptions",
       "icon": "playlist"
     },
     {
@@ -76,8 +83,13 @@
     },
     {
       "id": "favorites",
-      "title": "我的收藏",
+      "title": "我创建的收藏夹",
       "page": "favorites"
+    },
+    {
+      "id": "subscriptions",
+      "title": "我的收藏与订阅",
+      "page": "subscriptions"
     },
     {
       "id": "history",

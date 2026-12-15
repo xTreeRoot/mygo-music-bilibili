@@ -41,6 +41,24 @@ func TestExternalBilibiliArtworkAndPlayback(t *testing.T) {
 			data = map[string]any{"id": 10, "title": "Favorites", "cover": "//i0.hdslb.com/folder.jpg", "media_count": 1}
 		case "/x/v3/fav/resource/list":
 			data = map[string]any{"info": map[string]any{"id": 10, "title": "Favorites", "cover": "//i0.hdslb.com/folder.jpg"}, "medias": []any{map[string]any{"bvid": "BV12BHV6gEdo", "title": "Track", "cover": "//i0.hdslb.com/track.jpg", "duration": 109, "upper": map[string]any{"mid": 9, "name": "Artist"}}}}
+		case "/x/v3/fav/folder/collected/list":
+			if r.URL.Query().Get("up_mid") != "123" || r.URL.Query().Get("platform") != "web" {
+				return nil, fmt.Errorf("wrong subscriptions query")
+			}
+			data = map[string]any{"list": []any{map[string]any{
+				"id": 10, "mid": 9, "type": 21, "title": "Subscribed Season",
+				"cover": "//archive.biliimg.com/season.jpg", "media_count": 21,
+			}}}
+		case "/x/polymer/web-space/seasons_archives_list":
+			q := r.URL.Query()
+			if q.Get("mid") != "9" || q.Get("season_id") != "10" || q.Get("page_num") != "2" {
+				return nil, fmt.Errorf("wrong season query")
+			}
+			data = map[string]any{
+				"meta":     map[string]any{"title": "Subscribed Season"},
+				"page":     map[string]any{"total": 21},
+				"archives": []any{map[string]any{"bvid": "BV12BHV6gEdo", "title": "Track", "duration": 109}},
+			}
 		case "/x/web-interface/view":
 			data = map[string]any{"bvid": "BV12BHV6gEdo", "cid": 8, "aid": 123, "duration": 109}
 		case "/x/player/wbi/playurl":
@@ -89,6 +107,31 @@ func TestExternalBilibiliArtworkAndPlayback(t *testing.T) {
 	h := src.HeadersFor(u, plugin.KindImage)
 	if h["Referer"] != "https://www.bilibili.com/" || h["Cookie"] != "" {
 		t.Fatalf("image request headers: %+v", h)
+	}
+	browse, err := src.Browse("subscriptions")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(browse.Sections) != 1 || len(browse.Sections[0].Playlists) != 1 {
+		t.Fatalf("subscriptions: %+v", browse.Sections)
+	}
+	card := browse.Sections[0].Playlists[0]
+	if !card.Saved || card.Mine || card.TrackCount != 21 || card.ImageURL != "https://archive.biliimg.com/season.jpg" {
+		t.Fatalf("subscription card: %+v", card)
+	}
+	cover, err := url.Parse(card.ImageURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h := src.HeadersFor(cover, plugin.KindImage); h["Referer"] != "https://www.bilibili.com/" || h["Cookie"] != "" {
+		t.Fatalf("season image request headers: %+v", h)
+	}
+	season, err := src.PlaylistPage(card.ID, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if season.ID != card.ID || season.Mine || season.More || len(season.Tracks) != 1 || season.Tracks[0].Source != "bilibili" {
+		t.Fatalf("subscription playlist: %+v", season)
 	}
 	stream, err := src.Stream(pl.Tracks[0].ID, "high")
 	if err != nil {

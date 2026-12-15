@@ -3,6 +3,9 @@ const siteOrigin = "https://www.bilibili.com";
 const passportOrigin = "https://passport.bilibili.com";
 const folderWriteInterval = 7000;
 const folderWriteRestrictionPause = 5 * 60 * 1000;
+const collectedPageSize = 20;
+const collectedFolderType = 11;
+const collectedSeasonType = 21;
 const loginCookieNames = ["SESSDATA", "DedeUserID", "DedeUserID__ckMd5", "bili_jct", "sid"];
 const userAgent =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/134.0.0.0 Safari/537.36";
@@ -643,6 +646,8 @@ class BilibiliPlatformStrategy {
     if (["recommended", "chart", "rank", "fresh"].includes(page)) return this.discoveryPage(page);
     if (page === "personal") return this.personalPage();
     if (page === "favorites") return this.favoritesPage();
+    const collectedPage = page.match(/^subscriptions(?::([1-9]\d*))?$/);
+    if (collectedPage) return this.subscriptionsPage(Number(collectedPage[1] ?? 1));
     if (page === "history" || /^history:\d+$/.test(page)) return this.historyPage(page);
     if (page === "following" || /^following:\d+$/.test(page)) return this.followingPage(page);
     const userPage = page.match(/^user:(\d+)(?::(\d+))?$/);
@@ -660,7 +665,8 @@ class BilibiliPlatformStrategy {
       sections: [{
         title: host.t("Your Bilibili account"),
         links: [
-          { title: host.t("Favorites"), page: "favorites" },
+          { title: host.t("Favorite Folders I Created"), page: "favorites" },
+          { title: host.t("My Favorites and Subscriptions"), page: "subscriptions" },
           { title: host.t("Watch History"), page: "history" },
           { title: host.t("Following"), page: "following" },
         ],
@@ -830,18 +836,85 @@ class BilibiliPlatformStrategy {
   async removeFromPlaylist(input) { return this.editPlaylistTracks(input, true); }
 
   async favoritesPage() {
-    const playlists = await this.playlists();
+    const title = host.t("Favorite Folders I Created");
+    return { title, sections: [{ playlists: await this.playlists() }] };
+  }
+
+  /** The web collection list interleaves favorite folders and video seasons. */
+  async subscriptionsPage(page) {
+    if (!Number.isSafeInteger(page)) throw fail("unavailable", "This Bilibili page is unavailable.");
+    const cookie = this.cookie, generation = this.accountGeneration;
+    const account = await this.requireAccount();
+    const playlists = [];
+    let more;
+    do {
+      this.assertFolderSession(cookie, generation);
+      const data = await this.request("/x/v3/fav/folder/collected/list", {
+        up_mid: account.id, pn: String(page), ps: String(collectedPageSize), platform: "web",
+      });
+      this.assertFolderSession(cookie, generation);
+      if (!Array.isArray(data.list) && data.count !== 0) {
+        throw new Error(host.t("Couldn't load this section. Refresh to try again."));
+      }
+      const items = array(data.list);
+      for (const item of items) {
+        const id = text(item?.id);
+        const ownerId = text(item?.upper?.mid ?? item?.mid);
+        const type = number(item?.type);
+        if (!/^[1-9]\d*$/.test(id) || number(item.state) === 1) continue;
+        if (type !== collectedFolderType && type !== collectedSeasonType) continue;
+        if (type === collectedSeasonType && !/^[1-9]\d*$/.test(ownerId)) continue;
+        playlists.push({
+          id: type === collectedSeasonType ? `season:${ownerId}:${id}` : id,
+          name: text(item.title) || id,
+          imageUrl: imageURL(item.cover),
+          description: text(item.intro),
+          owner: text(item.upper?.name),
+          trackCount: number(item.media_count),
+          saved: true,
+        });
+      }
+      more = items.length > 0 && (data.has_more === true || data.has_more === 1);
+      page++;
+      // A page containing only unavailable entries must not end browse pagination.
+    } while (more && playlists.length === 0);
     return {
-      title: host.t("Favorites"),
+      title: host.t("My Favorites and Subscriptions"),
       sections: [{
-        title: host.t("Playlists"),
         playlists,
+        ...(more ? { morePage: `subscriptions:${page}` } : {}),
+        empty: host.t("No favorites or subscriptions available."),
       }],
     };
   }
 
   async playlist({ id, offset }) {
+    const season = text(id).match(/^season:([1-9]\d*):([1-9]\d*)$/);
+    if (season) return this.seasonContents(id, season[1], season[2], Math.floor(Math.max(0, number(offset)) / collectedPageSize) + 1);
     return this.folderContents(id, Math.floor(Math.max(0, number(offset)) / 20) + 1);
+  }
+
+  /** Read the owner's paginated archives so a long season loads one page at a time. */
+  async seasonContents(id, ownerId, seasonId, page) {
+    const data = await this.request("/x/polymer/web-space/seasons_archives_list", {
+      mid: ownerId, season_id: seasonId, page_num: String(page), page_size: String(collectedPageSize),
+      sort_reverse: "false", web_location: "333.1387",
+    });
+    if (!Array.isArray(data.archives)) throw new Error(host.t("Couldn't load this section. Refresh to try again."));
+    const metadata = object(data.meta);
+    const nextOffset = page * collectedPageSize;
+    const total = number(data.page?.total ?? metadata.total);
+    return {
+      id,
+      name: text(metadata.title) || seasonId,
+      imageUrl: imageURL(metadata.cover),
+      description: text(metadata.description),
+      trackCount: total,
+      trackLayout: "videos",
+      more: nextOffset < total,
+      nextOffset,
+      tracks: await this.tracksFrom(data.archives),
+    };
   }
 
   async folderContents(id, page) {
