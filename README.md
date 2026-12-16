@@ -1,6 +1,6 @@
 # 哔哩哔哩插件 · 山海 / MyGo
 
-**1.1.12**，独立维护的纯 JavaScript 信息源，同一份 `plugin-universal.zip` 用于桌面、iOS、Android 和 NAS。平台 API、WBI 签名、扫码登录、分页、媒体地址与字幕转换全部属于本仓库，App 仅保留通用插件宿主和播放器，不再内置哔哩哔哩。
+**1.1.13**，独立维护的纯 JavaScript 信息源，同一份 `plugin-universal.zip` 用于桌面、iOS、Android 和 NAS。平台 API、WBI 签名、扫码登录、分页、媒体地址与字幕转换全部属于本仓库，App 仅保留通用插件宿主和播放器，不再内置哔哩哔哩。
 
 源码从 [xTreeRoot/ShanhaiMusic](https://github.com/xTreeRoot/ShanhaiMusic) 的桌面插件迁出，沿用 AGPL-3.0，来源见 [NOTICE.md](NOTICE.md)。无需 Node 后台、独立 API 服务、ffmpeg 或 Google 服务。
 

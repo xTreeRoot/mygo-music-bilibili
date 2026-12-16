@@ -123,25 +123,44 @@ func TestExternalBilibiliArtworkAndPlayback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(browse.Sections) != 1 || len(browse.Sections[0].Playlists) != 1 || len(browse.Sections[0].Tracks) != 0 || seasonReads != 0 {
+	if len(browse.Sections) != 1 || len(browse.Sections[0].Links) != 1 || len(browse.Sections[0].Tracks) != 0 || seasonReads != 0 {
 		t.Fatalf("subscriptions: %+v", browse.Sections)
 	}
-	card := browse.Sections[0].Playlists[0]
-	if card.ID != "season:9:10" || card.Name != "Subscribed Season" || card.TrackCount != 21 {
+	card := browse.Sections[0].Links[0]
+	if card.Page != "subscription-items:season:9:10" || card.Title != "Subscribed Season" {
 		t.Fatalf("subscription folder: %+v", card)
 	}
-	first, err := src.Playlist(card.ID)
+	detail, err := src.Browse(card.Page)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.ID != card.ID || len(first.Tracks) != 1 || first.Tracks[0].ID != "BV12BHV6gEdo" || !first.More {
+	if len(detail.Sections) != 1 || detail.Title != card.Title {
+		t.Fatalf("opened subscription: %+v", detail)
+	}
+	section := detail.Sections[0]
+	if section.TrackLayout != "videos" || len(section.Tracks) != 1 || section.Tracks[0].ID != "BV12BHV6gEdo" || section.MorePage == "" {
+		t.Fatalf("subscription video cards: %+v", section)
+	}
+	next, err := src.Browse(section.MorePage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(next.Sections) != 1 || len(next.Sections[0].Tracks) != 1 || next.Sections[0].Tracks[0].ID != "BV13BHV6gEdo" || next.Sections[0].MorePage != "" {
+		t.Fatalf("subscription video continuation: %+v", next)
+	}
+	const legacyID = "season:9:10"
+	first, err := src.Playlist(legacyID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.ID != legacyID || len(first.Tracks) != 1 || first.Tracks[0].ID != "BV12BHV6gEdo" || !first.More {
 		t.Fatalf("opened subscription: %+v", first)
 	}
-	season, err := src.PlaylistPage(card.ID, first.NextOffset)
+	season, err := src.PlaylistPage(legacyID, first.NextOffset)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if season.ID != card.ID || season.Mine || season.More || len(season.Tracks) != 1 ||
+	if season.ID != legacyID || season.Mine || season.More || len(season.Tracks) != 1 ||
 		season.Tracks[0].ID != "BV13BHV6gEdo" || season.Tracks[0].Source != "bilibili" {
 		t.Fatalf("subscription playlist: %+v", season)
 	}

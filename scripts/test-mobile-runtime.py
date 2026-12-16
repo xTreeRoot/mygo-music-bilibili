@@ -81,6 +81,11 @@ class Runtime:
   elif path=='/x/space/wbi/arc/search':
    page=int(query.get('pn',['1'])[0]);assert query['ps']==['25']
    data={'list':{'vlist':[{'bvid':''},{'bvid':'BVauthor'+str(page),'title':'作者作品','duration':123}]},'page':{'count':60}}
+  elif path=='/x/v3/fav/folder/collected/list':
+   data={'list':[{'id':42,'mid':7,'type':21,'title':'订阅合集'}],'has_more':False}
+  elif path=='/x/polymer/web-space/seasons_archives_list':
+   page=query['page_num'][0]
+   data={'meta':{'title':'订阅合集'},'page':{'total':21},'archives':[{'bvid':'BVseason'+page,'title':'合集视频','duration':123}]}
   elif path=='/x/web-interface/view':data={'aid':123,'cid':8,'bvid':'BV1','title':'视频','dimension':{'width':1080,'height':1920}}
   elif path=='/x/player/wbi/playurl':data={'dash':{'audio':[{'base_url':'https://media.bilivideo.com/audio.m4a','mime_type':'audio/mp4','bandwidth':128000}],'video':[{'base_url':'https://media.bilivideo.com/video.m4s','codecid':7,'height':720}]}}
   elif path=='/x/player/wbi/v2':data={'subtitle':{'subtitles':[{'lan':'zh-CN','subtitle_url':'https://aisubtitle.hdslb.com/fixture.json'}]}}
@@ -133,8 +138,14 @@ for platform in ['ios','android']:
   last=r.call('artist',{'id':'7','offset':following['nextOffset']});assert not last['more']
   assert len({page['tracks'][0]['id'] for page in [author,following,last]})==3
   profile=r.call('signIn');assert profile['id']=='123' and any(p.get('qr') for p in r.prompts)
+  subscriptions=r.call('browse',{'page':'subscriptions'})['sections'][0]
+  assert len(subscriptions['links'])==1 and not subscriptions.get('tracks')
+  videos=r.call('browse',{'page':subscriptions['links'][0]['page']})['sections'][0]
+  assert videos['trackLayout']=='videos' and videos['tracks'][0]['id']=='BVseason1'
+  continuation=r.call('browse',{'page':videos['morePage']})['sections'][0]
+  assert continuation['tracks'][0]['id']=='BVseason2' and not continuation.get('morePage')
   r.call('signOut');assert r.call('account') is None
   saved=dict(r.storage['session']);assert saved['active'] is False and saved['cookie']
   count=len(r.prompts);assert r.call('signIn')['id']=='123' and len(r.prompts)==count
-  print('PASS',platform,'native QuickJS: creator pages 1/2/3 after filtering/search paging/portrait geometry/captions/audio/video/QR/session')
+  print('PASS',platform,'native QuickJS: subscription and creator pagination/search/portrait geometry/captions/audio/video/QR/session')
  finally:r.close()

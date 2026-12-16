@@ -66,25 +66,24 @@ test("created folders stay separate from paged subscriptions and both subscripti
     const owned = await plugin.browse({ page: "favorites" });
     assert.deepEqual(owned.sections[0].playlists.map(item => item.id), ["10"]);
     assert.equal(owned.sections[0].playlists[0].mine, true);
-    const { playlists, morePage } = (await plugin.browse({ page: "subscriptions" })).sections[0];
-    assert.deepEqual(playlists.map(item => item.id), ["season:7:42", "42"]);
-    assert.ok(playlists.every(item => item.saved && !item.mine));
-    assert.equal(playlists[0].imageUrl, "https://archive.biliimg.com/season.jpg");
-    assert.equal(playlists[0].trackCount, 21);
+    const { links, morePage } = (await plugin.browse({ page: "subscriptions" })).sections[0];
+    assert.deepEqual(links.map(item => item.page), ["subscription-items:season:7:42", "subscription-items:42"]);
+    assert.equal(links[0].imageUrl, "https://archive.biliimg.com/season.jpg");
+    assert.equal(links[0].subtitle, "Creator");
     const last = (await plugin.browse({ page: morePage })).sections[0];
     assert.deepEqual(pages, ["1", "2", "3"]);
-    assert.deepEqual(last.playlists.map(item => item.id), ["65"]);
+    assert.deepEqual(last.links.map(item => item.page), ["subscription-items:65"]);
     assert.equal(last.morePage, undefined);
-    const folder = await plugin.playlist({ id: playlists[1].id });
-    assert.equal(folder.mine, false);
-    assert.equal(folder.tracks[0].id, "BVfolder");
-    const first = await plugin.playlist({ id: playlists[0].id });
-    assert.equal(first.tracks[0].id, "BVseasonFirst");
-    assert.equal(first.more, true);
-    assert.equal(first.nextOffset, 20);
-    const seasonEnd = await plugin.playlist({ id: first.id, offset: first.nextOffset });
-    assert.equal(seasonEnd.tracks[0].id, "BVseasonLast");
-    assert.equal(seasonEnd.more, false);
+    const folder = await plugin.browse({ page: links[1].page });
+    assert.equal(folder.title, "Saved Folder");
+    assert.equal(folder.sections[0].tracks[0].id, "BVfolder");
+    const first = await plugin.browse({ page: links[0].page });
+    assert.equal(first.title, "Season");
+    assert.equal(first.sections[0].trackLayout, "videos");
+    assert.equal(first.sections[0].tracks[0].id, "BVseasonFirst");
+    const seasonEnd = await plugin.browse({ page: first.sections[0].morePage });
+    assert.equal(seasonEnd.sections[0].tracks[0].id, "BVseasonLast");
+    assert.equal(seasonEnd.sections[0].morePage, undefined);
   }, new Map([["session", session]]));
 });
 
@@ -108,7 +107,7 @@ test("subscriptions require an active account and discard a response after sign-
   }, new Map([["session", { active: true, cookie: "SESSDATA=fixture; DedeUserID=123" }]]));
 });
 
-test("subscriptions stay as folder cards when the account has one and after it adds another", async () => {
+test("subscription links open a video grid and preserve pagination through a failed page and an empty page", async () => {
   let collectionReads = 0;
   let failSecondPage = true;
   const pages = [];
@@ -134,22 +133,21 @@ test("subscriptions stay as folder cards when the account has one and after it a
       archives: page === 2 ? [{}] : [video(`season${page}`)] });
   }, async plugin => {
     const { sections: [outer] } = await plugin.browse({ page: "subscriptions" });
-    assert.deepEqual(outer.playlists?.map(folder => folder.id), ["season:7:42"]);
+    assert.deepEqual(outer.links.map(folder => folder.page), ["subscription-items:season:7:42"]);
+    assert.equal(outer.playlists, undefined);
     assert.equal(outer.tracks, undefined);
     assert.deepEqual(pages, []);
 
-    const first = await plugin.playlist({ id: outer.playlists[0].id });
+    const { sections: [first] } = await plugin.browse({ page: outer.links[0].page });
+    assert.equal(first.trackLayout, "videos");
     assert.deepEqual(first.tracks.map(track => track.id), ["BVseason1"]);
-    await assert.rejects(plugin.playlist({ id: first.id, offset: first.nextOffset }), /Temporary failure/);
-    const empty = await plugin.playlist({ id: first.id, offset: first.nextOffset });
-    assert.deepEqual(empty.tracks, []);
-    assert.equal(empty.more, true);
-    const last = await plugin.playlist({ id: first.id, offset: empty.nextOffset });
+    await assert.rejects(plugin.browse({ page: first.morePage }), /Temporary failure/);
+    const { sections: [last] } = await plugin.browse({ page: first.morePage });
     assert.deepEqual(last.tracks.map(track => track.id), ["BVseason3"]);
-    assert.equal(last.more, false);
+    assert.equal(last.morePage, undefined);
 
     const { sections: [updated] } = await plugin.browse({ page: "subscriptions" });
-    assert.deepEqual(updated.playlists.map(folder => folder.id), ["season:7:42", "65"]);
+    assert.deepEqual(updated.links.map(folder => folder.page), ["subscription-items:season:7:42", "subscription-items:65"]);
     assert.equal(updated.tracks, undefined);
     assert.deepEqual(pages, [1, 2, 2, 3]);
     assert.equal(collectionReads, 2);

@@ -648,6 +648,8 @@ class BilibiliPlatformStrategy {
     if (page === "favorites") return this.favoritesPage();
     const collectedPage = page.match(/^subscriptions(?::([1-9]\d*))?$/);
     if (collectedPage) return this.subscriptionsPage(Number(collectedPage[1] ?? 1));
+    const subscription = page.match(/^subscription-items:([1-9]\d*|season:[1-9]\d*:[1-9]\d*)(?::([1-9]\d*))?$/);
+    if (subscription) return this.subscriptionTracksPage(subscription[1], Number(subscription[2] ?? 0));
     if (page === "history" || /^history:\d+$/.test(page)) return this.historyPage(page);
     if (page === "following" || /^following:\d+$/.test(page)) return this.followingPage(page);
     const userPage = page.match(/^user:(\d+)(?::(\d+))?$/);
@@ -845,7 +847,7 @@ class BilibiliPlatformStrategy {
     if (!Number.isSafeInteger(page)) throw fail("unavailable", "This Bilibili page is unavailable.");
     const cookie = this.cookie, generation = this.accountGeneration;
     const account = await this.requireAccount();
-    const playlists = [];
+    const links = [];
     let more;
     do {
       this.assertFolderSession(cookie, generation);
@@ -864,26 +866,49 @@ class BilibiliPlatformStrategy {
         if (!/^[1-9]\d*$/.test(id) || number(item.state) === 1) continue;
         if (type !== collectedFolderType && type !== collectedSeasonType) continue;
         if (type === collectedSeasonType && !/^[1-9]\d*$/.test(ownerId)) continue;
-        playlists.push({
-          id: type === collectedSeasonType ? `season:${ownerId}:${id}` : id,
-          name: text(item.title) || id,
+        const playlistId = type === collectedSeasonType ? `season:${ownerId}:${id}` : id;
+        links.push({
+          page: `subscription-items:${playlistId}`,
+          title: text(item.title) || id,
           imageUrl: imageURL(item.cover),
-          description: text(item.intro),
-          owner: text(item.upper?.name),
-          trackCount: number(item.media_count),
-          saved: true,
+          subtitle: text(item.upper?.name),
         });
       }
       more = items.length > 0 && (data.has_more === true || data.has_more === 1);
       page++;
       // A page containing only unavailable entries must not end browse pagination.
-    } while (more && playlists.length === 0);
+    } while (more && links.length === 0);
     return {
       title: host.t("My Favorites and Subscriptions"),
       sections: [{
-        playlists,
+        links,
         ...(more ? { morePage: `subscriptions:${page}` } : {}),
         empty: host.t("No favorites or subscriptions available."),
+      }],
+    };
+  }
+
+  async subscriptionTracksPage(id, offset) {
+    if (!Number.isSafeInteger(offset)) throw fail("unavailable", "This Bilibili page is unavailable.");
+    const cookie = this.cookie, generation = this.accountGeneration;
+    await this.requireAccount();
+    let playlist;
+    do {
+      this.assertFolderSession(cookie, generation);
+      playlist = await this.playlist({ id, offset });
+      this.assertFolderSession(cookie, generation);
+      offset = playlist.nextOffset;
+      // Browse hosts stop on empty pages, so skip pages of unavailable videos.
+    } while (playlist.more && playlist.tracks.length === 0);
+    return {
+      title: playlist.name,
+      imageUrl: playlist.imageUrl,
+      subtitle: playlist.owner,
+      sections: [{
+        tracks: playlist.tracks,
+        trackLayout: "videos",
+        ...(playlist.more ? { morePage: `subscription-items:${id}:${offset}` } : {}),
+        empty: host.t("No videos available."),
       }],
     };
   }
